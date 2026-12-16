@@ -106,7 +106,7 @@ RUN case "$VARIANT" in \
 
 # ---- アプリ本体
 WORKDIR /app
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 RUN if [ "$VARIANT" = "slim" ]; then \
       pip install .; \
