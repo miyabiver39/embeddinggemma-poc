@@ -27,7 +27,7 @@ services:
     networks: [internal]
 
   nginx:
-    image: nginx:1.28-alpine
+    image: nginx:1.30-alpine
     restart: unless-stopped
     ports: ["80:80", "443:443"]
     volumes:
