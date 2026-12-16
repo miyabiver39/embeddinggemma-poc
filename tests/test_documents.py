@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import sqlite3
 import time
@@ -88,6 +89,24 @@ def test_docx_counts_pages_from_rendered_breaks(tmp_path):
     make_docx(doc, [["第一章 りんご"], ["第二章 みかん", "続き"]])
     ex = extract(doc)
     assert [(p.number, p.text) for p in ex.pages] == [(1, "第一章 りんご"), (2, "第二章 みかん\n続き")]
+
+
+def test_docx_rejects_oversized_xml_and_limited_reader(tmp_path, monkeypatch):
+    doc = tmp_path / "big.docx"
+    make_docx(doc, [["あ" * 200]])
+    # 通常の上限検査(ヘッダの file_size)
+    monkeypatch.setattr(documents, "MAX_DOCX_XML_BYTES", 100)
+    with pytest.raises(DocumentError, match="大きすぎます"):
+        extract(doc)
+    # 展開ストリーム側の実読み取り上限(_LimitedReader)も上限超過で止める
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{w}">'
+        f'<w:body><w:p><w:t>{"x" * 200}</w:t></w:p></w:body></w:document>'
+    )
+    reader = documents._LimitedReader(io.BytesIO(xml.encode()), 100, "big.docx")
+    with pytest.raises(DocumentError, match="大きすぎます"):
+        list(documents._docx_pages(reader))
 
 
 def test_text_in_shift_jis_is_read(tmp_path):

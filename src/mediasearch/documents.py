@@ -180,6 +180,25 @@ def _extract_pdf(path: Path) -> tuple[list[Page], int]:
     return pages, total
 
 
+class _LimitedReader:
+    """ストリームの実際の読み取り量を上限で制限します(ZIP ヘッダの file_size 偽装による展開爆弾対策)。"""
+
+    def __init__(self, stream, limit: int, name: str) -> None:
+        self._stream = stream
+        self._limit = limit
+        self._name = name
+        self._read = 0
+
+    def read(self, size: int = -1) -> bytes:
+        remain = self._limit - self._read + 1
+        req = remain if size is None or size < 0 else min(size, remain)
+        chunk = self._stream.read(req)
+        self._read += len(chunk)
+        if self._read > self._limit:
+            raise DocumentError(f"Word の本文が大きすぎます: {self._name}")
+        return chunk
+
+
 def _extract_docx(path: Path) -> list[Page]:
     """docx の本文を段落ごとに読みます。ページは、Word が保存時に記録した改ページの位置で数えます(目安)。"""
     try:
@@ -188,7 +207,7 @@ def _extract_docx(path: Path) -> list[Page]:
             if info.file_size > MAX_DOCX_XML_BYTES:
                 raise DocumentError(f"Word の本文が大きすぎます: {path.name}")
             with z.open(info) as f:
-                return list(_docx_pages(f))
+                return list(_docx_pages(_LimitedReader(f, MAX_DOCX_XML_BYTES, path.name)))
     except DocumentError:
         raise
     except (zipfile.BadZipFile, KeyError, OSError, ElementTree.ParseError) as exc:

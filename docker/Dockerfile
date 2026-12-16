@@ -16,7 +16,7 @@
 # =============================================================================
 # ベースイメージは、タグではなく内容のハッシュ(digest)で固定する。同じタグの中身が差し替えられても、
 # 確認していないイメージでビルドしないため。更新は Dependabot が提案する(.github/dependabot.yml)
-FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
 
 ARG VARIANT=cpu
 # 依存のバージョンは「動作確認した組み合わせ」に固定しています(AGENTS.md 参照)
@@ -58,25 +58,29 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #      cuda は、NVIDIA のドライバがコンテナに渡す復号ライブラリ(NVDEC)を使う(NVIDIA_DRIVER_CAPABILITIES の video)。
 #      cuda は、推論の高速化(torch.compile)のため C コンパイラと Python のヘッダーも入れる(Triton が GPU の
 #      計算を呼び出す部品を、起動時にコンパイルする。無いと高速化を使わずに動く。src/mediasearch/embedders/accel.py)
-#      配布元(archive.ubuntu.com)の一時的な失敗(HTTP 5xx)でビルドが止まらないよう、apt-get update を最大 5 回やり直す
-#      (2026-11-20、cpu のビルドだけが InRelease の 520 で失敗した。apt の Acquire::Retries は、update の 520 を
-#      やり直さないことを確かめたため、シェルで繰り返す)。Error-Mode=any で、一部の索引の失敗も失敗として扱う
-RUN for i in 1 2 3 4 5; do \
-      apt-get update -o APT::Update::Error-Mode=any && break; \
+#      配布元(archive.ubuntu.com / security.ubuntu.com)の一時的な失敗(HTTP 5xx やミラー同期中の 404)で
+#      ビルドが止まらないよう、apt-get update / upgrade / install を最大 5 回やり直す
+#      (2026-11-20 に InRelease の 520、2026-12-16 に security.ubuntu.com の一部ミラーでの 404 を確認)。
+#      Error-Mode=any で一部の索引の失敗も失敗として扱い、ベースイメージ同梱の OS パッケージ(libc6 や
+#      libdbus 等)にも最新のセキュリティ修正を当てるため apt-get upgrade を実行してから必要パッケージを入れる。
+RUN EXTRA_PKGS="" \
+ && case "$VARIANT" in \
+      cuda)  EXTRA_PKGS="gcc libc6-dev python3-dev" ;; \
+      intel) EXTRA_PKGS="libze1 libze-intel-gpu1 intel-opencl-icd intel-media-va-driver" ;; \
+      rocm)  EXTRA_PKGS="mesa-va-drivers libatomic1" ;; \
+    esac \
+ && for i in 1 2 3 4 5; do \
+      if apt-get update -o APT::Update::Error-Mode=any \
+        && apt-get upgrade -y --no-install-recommends \
+        && apt-get install -y --no-install-recommends \
+             python3 python3-venv python3-pip ffmpeg ca-certificates tzdata curl ${EXTRA_PKGS}; then \
+        break; \
+      fi; \
       if [ "$i" = 5 ]; then exit 1; fi; \
-      echo "apt-get update に失敗したため、$((i * 15)) 秒後にやり直します($i/5)"; sleep $((i * 15)); \
+      echo "apt-get に失敗したため、$((i * 15)) 秒後にやり直します($i/5)"; sleep $((i * 15)); \
     done \
- && apt-get install -y --no-install-recommends \
-      python3 python3-venv python3-pip ffmpeg ca-certificates tzdata curl \
- && if [ "$VARIANT" = "cuda" ]; then \
-      apt-get install -y --no-install-recommends gcc libc6-dev python3-dev; \
-    fi \
- && if [ "$VARIANT" = "intel" ]; then \
-      apt-get install -y --no-install-recommends libze1 libze-intel-gpu1 intel-opencl-icd intel-media-va-driver; \
-    fi \
  && if [ "$VARIANT" = "rocm" ]; then \
-      apt-get install -y --no-install-recommends mesa-va-drivers libatomic1 \
-      && curl -fsSLo /tmp/rocdxg.deb "https://github.com/ROCm/librocdxg/releases/download/v${ROCDXG_VERSION}/rocdxg-roct_${ROCDXG_VERSION}_amd64.deb" \
+      curl -fsSLo /tmp/rocdxg.deb "https://github.com/ROCm/librocdxg/releases/download/v${ROCDXG_VERSION}/rocdxg-roct_${ROCDXG_VERSION}_amd64.deb" \
       && echo "${ROCDXG_SHA256}  /tmp/rocdxg.deb" | sha256sum -c - \
       && dpkg-deb -x /tmp/rocdxg.deb / \
       && rm /tmp/rocdxg.deb \
@@ -85,7 +89,7 @@ RUN for i in 1 2 3 4 5; do \
     fi \
  && rm -rf /var/lib/apt/lists/* \
  && python3 -m venv /opt/venv \
- && pip install --upgrade "pip>=26.2" "setuptools>=83"
+ && pip install --upgrade "pip>=26.3" "setuptools>=84"
 # venv に入る pip / setuptools は Ubuntu 同梱の古い版で、既知の脆弱性がある(pip-audit で確認)ため更新する
 
 # ---- PyTorch(バリアントごとに入手元が違う)。slim には入れない

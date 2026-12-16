@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 TOKEN_COOKIE = "mediasearch_token"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # 読み取り専用のトークン(API_READ_TOKEN)でも使える、POST の経路(検索)
-READ_POST_PATHS = frozenset({"/api/search/text", "/api/search/image", "/api/search/audio"})
+READ_POST_PATHS = frozenset({"/api/search/text", "/api/search/similar", "/api/search/image", "/api/search/audio"})
 # 読み取り専用のトークンでは呼べない MCP のツール(取り込み)
 MCP_WRITE_TOOLS = frozenset({"ingest_path", "ingest_dir"})
 READ_ONLY_MESSAGE = "読み取り専用のトークン(API_READ_TOKEN)では、この操作はできません(API_TOKEN が必要です)"
