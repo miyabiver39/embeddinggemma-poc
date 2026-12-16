@@ -447,11 +447,14 @@ CPU での検索応答と動画取り込みを速くするため、`:cpu` イメ
 
 ## 8. 検証状況(重要)
 
+詳細な実測値と未確認項目は `AGENTS.md` 第 6 節および `bench/README.md` を参照してください。
+
 | 項目 | 状態 |
 |---|---|
-| CPU 実モデルでの取り込み→検索(合成動画で「青い画面」→青) | 確認済み |
-| ダミー埋め込みでの API 通しテスト、app/compute 分離 | 確認済み(pytest) |
-| 動画+音声(tav)・音声のみ・画像クエリの実モデル動作 | モデル単体では確認済み。アプリ経由の実モデル通しは未実施 |
-| GPU 3 種 | **未確認**(作者環境に GPU なし)。手順は docs/gpu.md |
-| Docker ビルド、GitHub Actions、ghcr の公開設定 | **未確認**(最初の CI 実行が最初のビルド) |
-| 実際の録画映像での検索精度 | 未評価 |
+| CPU 実モデルでの取り込み→検索(動画・動画+音声 tav・音声・画像・文書) | 確認済み(PyTorch FP32 / ONNX Runtime `fp32` とも全モダリティ確認済み) |
+| ダミー埋め込みでの API 通しテスト、app/compute 分離 | 確認済み(pytest および `:slim` + `:cpu` の分離構成で確認済み) |
+| NVIDIA GPU(`:cuda`、RTX 3060 12GB・Linux) | 確認済み(bf16・torch.compile / CUDA Graph・NVDEC・同時取り込み) |
+| AMD GPU(`:rocm`、RX 9060 XT 16GB・Windows WSL2 `/dev/dxg`) | 確認済み(bf16・AOTriton 有効化。Linux ネイティブ `/dev/kfd` は未確認) |
+| Intel GPU(`:intel`、XPU) | GPU 実機は**未確認**(GPU なしの CPU フォールバック動作のみ確認済み。手順は `docs/gpu.md`) |
+| Docker ビルド、GitHub Actions、ghcr 公開、SBOM・脆弱性検査 | 確認済み(全 5 イメージのビルド・公開・定期スキャンを確認済み。タグ契機リリース添付のみ未実施) |
+| 実際の録画映像・実業務文書での検索精度 | 未評価 |
