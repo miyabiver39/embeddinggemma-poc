@@ -1,8 +1,7 @@
-# 使い方の例集です(どれか1つのサービスだけ起動してください)。
-#   docker compose up cpu
-#   docker compose up cuda
+# 使い方の例集です(どれか1つのプロファイルを選んで起動してください)。
+#   docker compose --profile cpu up
+#   docker compose --profile cuda up
 #   docker compose --profile split up        # app + compute を分けて動かす
-# <owner> は実際の GitHub ユーザー名に置き換えてください。
 x-common: &common
   restart: unless-stopped
   # 停止時に、推論の途中の窓とベクトル DB の書き出しを待つ(既定の 10 秒では、CPU の推論が終わらないことがある)
