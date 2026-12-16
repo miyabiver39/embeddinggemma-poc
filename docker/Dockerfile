@@ -58,28 +58,29 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #      cuda は、NVIDIA のドライバがコンテナに渡す復号ライブラリ(NVDEC)を使う(NVIDIA_DRIVER_CAPABILITIES の video)。
 #      cuda は、推論の高速化(torch.compile)のため C コンパイラと Python のヘッダーも入れる(Triton が GPU の
 #      計算を呼び出す部品を、起動時にコンパイルする。無いと高速化を使わずに動く。src/mediasearch/embedders/accel.py)
-#      配布元(archive.ubuntu.com)の一時的な失敗(HTTP 5xx)でビルドが止まらないよう、apt-get update を最大 5 回やり直す
-#      (2026-11-20、cpu のビルドだけが InRelease の 520 で失敗した。apt の Acquire::Retries は、update の 520 を
-#      やり直さないことを確かめたため、シェルで繰り返す)。Error-Mode=any で、一部の索引の失敗も失敗として扱う
-#      ベースイメージ同梱の OS パッケージ(libc6 や libdbus 等)にも最新のセキュリティ修正を当てるため、
-#      apt-get upgrade を実行してから必要パッケージを入れる。
-RUN for i in 1 2 3 4 5; do \
-      apt-get update -o APT::Update::Error-Mode=any && break; \
+#      配布元(archive.ubuntu.com / security.ubuntu.com)の一時的な失敗(HTTP 5xx やミラー同期中の 404)で
+#      ビルドが止まらないよう、apt-get update / upgrade / install を最大 5 回やり直す
+#      (2026-11-20 に InRelease の 520、2026-12-16 に security.ubuntu.com の一部ミラーでの 404 を確認)。
+#      Error-Mode=any で一部の索引の失敗も失敗として扱い、ベースイメージ同梱の OS パッケージ(libc6 や
+#      libdbus 等)にも最新のセキュリティ修正を当てるため apt-get upgrade を実行してから必要パッケージを入れる。
+RUN EXTRA_PKGS="" \
+ && case "$VARIANT" in \
+      cuda)  EXTRA_PKGS="gcc libc6-dev python3-dev" ;; \
+      intel) EXTRA_PKGS="libze1 libze-intel-gpu1 intel-opencl-icd intel-media-va-driver" ;; \
+      rocm)  EXTRA_PKGS="mesa-va-drivers libatomic1" ;; \
+    esac \
+ && for i in 1 2 3 4 5; do \
+      if apt-get update -o APT::Update::Error-Mode=any \
+        && apt-get upgrade -y --no-install-recommends \
+        && apt-get install -y --no-install-recommends \
+             python3 python3-venv python3-pip ffmpeg ca-certificates tzdata curl ${EXTRA_PKGS}; then \
+        break; \
+      fi; \
       if [ "$i" = 5 ]; then exit 1; fi; \
-      echo "apt-get update に失敗したため、$((i * 15)) 秒後にやり直します($i/5)"; sleep $((i * 15)); \
+      echo "apt-get に失敗したため、$((i * 15)) 秒後にやり直します($i/5)"; sleep $((i * 15)); \
     done \
- && apt-get upgrade -y --no-install-recommends \
- && apt-get install -y --no-install-recommends \
-      python3 python3-venv python3-pip ffmpeg ca-certificates tzdata curl \
- && if [ "$VARIANT" = "cuda" ]; then \
-      apt-get install -y --no-install-recommends gcc libc6-dev python3-dev; \
-    fi \
- && if [ "$VARIANT" = "intel" ]; then \
-      apt-get install -y --no-install-recommends libze1 libze-intel-gpu1 intel-opencl-icd intel-media-va-driver; \
-    fi \
  && if [ "$VARIANT" = "rocm" ]; then \
-      apt-get install -y --no-install-recommends mesa-va-drivers libatomic1 \
-      && curl -fsSLo /tmp/rocdxg.deb "https://github.com/ROCm/librocdxg/releases/download/v${ROCDXG_VERSION}/rocdxg-roct_${ROCDXG_VERSION}_amd64.deb" \
+      curl -fsSLo /tmp/rocdxg.deb "https://github.com/ROCm/librocdxg/releases/download/v${ROCDXG_VERSION}/rocdxg-roct_${ROCDXG_VERSION}_amd64.deb" \
       && echo "${ROCDXG_SHA256}  /tmp/rocdxg.deb" | sha256sum -c - \
       && dpkg-deb -x /tmp/rocdxg.deb / \
       && rm /tmp/rocdxg.deb \
