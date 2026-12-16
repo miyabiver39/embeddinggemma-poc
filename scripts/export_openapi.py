@@ -26,11 +26,29 @@ def build_schema() -> dict:
     """モデルを読み込まない設定(ダミーの推論・全機能)でアプリを作り、仕様書を取り出します。"""
     sys.path.insert(0, str(ROOT / "src"))
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ.update({"DATA_DIR": tmp, "EMBEDDING_BACKEND": "dummy", "ROLE": "all", "LOG_LEVEL": "ERROR"})
-        from mediasearch.config import Settings
-        from mediasearch.main import create_app
+        overrides = {"DATA_DIR": tmp, "EMBEDDING_BACKEND": "dummy", "ROLE": "all", "LOG_LEVEL": "ERROR"}
+        saved = {k: os.environ.get(k) for k in overrides}
+        os.environ.update(overrides)
+        try:
+            from mediasearch.config import Settings
+            from mediasearch.main import create_app
 
-        return create_app(Settings.from_env()).openapi()
+            app = create_app(Settings.from_env())
+            try:
+                return app.openapi()
+            finally:
+                ctx = getattr(app.state, "ctx", None)
+                if ctx is not None:
+                    ctx.store.close()
+                emb = getattr(app.state, "embedder", None)
+                if emb is not None:
+                    emb.close()
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 def render(schema: dict) -> str:
