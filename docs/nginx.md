@@ -5,7 +5,7 @@
 
 | ファイル | 内容 |
 |---|---|
-| `deploy/compose.nginx.yml` | Nginx(`nginx:1.28-alpine`)とアプリ。アプリのポートは外に公開せず、Nginx からだけ接続させる |
+| `deploy/compose.nginx.yml` | Nginx(`nginx:1.30-alpine`)とアプリ。アプリのポートは外に公開せず、Nginx からだけ接続させる |
 | `deploy/nginx/nginx.conf` | Nginx 本体の設定(接続数、JSON 形式のアクセスログ、圧縮、送信元ごとの上限、TLS) |
 | `deploy/nginx/conf.d/mediasearch.conf` | 中継の設定(HTTP から HTTPS への転送、経路ごとのバッファ・待ち時間・上限) |
 | `deploy/nginx/snippets/proxy.conf` | 中継の共通のヘッダー(Host・送信元・リクエスト ID) |
@@ -76,6 +76,7 @@ Let's Encrypt の証明書は、`deploy/nginx/acme` を certbot の webroot に�
 - 40 件の同時検索で 21 件が 200、19 件が 429(429 にもリクエスト ID が付く)。
 - 別のコンテナから接続したとき、アプリのログの送信元は実際の IP になり、要求に付けた偽の `X-Forwarded-For` は無視される。
 - `deploy/compose.nginx.yml` で、両方のコンテナが healthy になり、アップロード・検索・WebUI・`/metrics` が Nginx 経由で動く。
+- 2026-12-17 に現行安定版の `nginx:1.30-alpine`(nginx 1.30.9)へ更新し、設定構文(`nginx -t`)の通過を確認した。
 
 ## 注意
 
