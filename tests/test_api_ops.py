@@ -79,6 +79,7 @@ def test_read_only_token(settings):
         assert c.get("/api/sources", headers=read).json()["total"] == 1
         assert c.post("/api/search/text", json={"query": "x"}, headers=read).status_code == 200
         hit = c.post("/api/search/text", json={"query": "x", "min_score": -1}, headers=read).json()["results"][0]
+        assert c.post("/api/search/similar", json={"window_id": hit["window_id"]}, headers=read).status_code == 200
         assert c.get(hit["thumb_url"], headers=read).status_code == 200  # 参照(GET)はできる
         refused = c.post("/api/ingest/path", json={"path": "/x.mp4"}, headers=read)
         assert refused.status_code == 403 and "読み取り専用" in refused.json()["detail"]
