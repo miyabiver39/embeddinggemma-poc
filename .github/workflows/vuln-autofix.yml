@@ -1,0 +1,197 @@
+# 依存関係の脆弱性を毎日調べ、Dependabot で直らずに残ったものだけを Claude Code に直させて PR にする。
+#
+#   audit   : 脆弱性を調べる。無い日と、同じ内容を処理済みの日はここで終わる(Claude Code は起動しない)
+#   fix     : Claude Code が修正する。リポジトリへの書き込み権限は渡さない。検証は決まったコマンドで別にやり直す
+#   publish : 変更があれば PR、直せなければ Issue を作る。書き込み権限を持つのはここだけで、依存のコードは動かさない
+#
+# 必要な secret: CLAUDE_CODE_OAUTH_TOKEN(`claude setup-token` で発行。有効期間は 1 年)
+# 必要な設定: Settings → Actions → General → Allow GitHub Actions to create and approve pull requests
+# GITHUB_TOKEN で作った PR の CI は承認待ちになる。PR の画面で「Approve workflows to run」を押すと動く。
+name: Vulnerability autofix
+
+on:
+  schedule:
+    - cron: "37 21 * * *" # 毎日 06:37(日本時間)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 同じ内容の PR / Issue があっても、もう一度修正を試みる
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vuln-autofix
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      run-fix: ${{ steps.decide.outputs.run-fix }}
+      fingerprint: ${{ steps.audit.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: 脆弱性を調べる
+        id: audit
+        run: |
+          python3 .github/vuln-autofix/audit.py python pyproject.toml
+          cat vuln-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: 修正を試みるか決める
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VULNERABLE: ${{ steps.audit.outputs.vulnerable }}
+          FP: "vuln-fingerprint: ${{ steps.audit.outputs.fingerprint }}"
+          FORCE: ${{ inputs.force }}
+          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          if [ "$VULNERABLE" != true ]; then exit 0; fi
+          if [ "$FORCE" != true ]; then
+            # Issue の API は PR も返す。閉じた PR も「人が判断済み」とみなす。Issue は開いているものだけを見る
+            done_url=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
+              --jq '.[] | select(.state == "open" or .pull_request != null) | select((.body // "") | contains(env.FP)) | .html_url' | head -n 1)
+            if [ -n "$done_url" ]; then
+              echo "::notice::同じ内容を処理済みのため、修正は行いません: $done_url"
+              exit 0
+            fi
+          fi
+          if [ "$HAS_TOKEN" != true ]; then
+            echo "::error::脆弱性がありますが、secret CLAUDE_CODE_OAUTH_TOKEN が未登録のため修正できません"
+            exit 1
+          fi
+          echo "run-fix=true" >> "$GITHUB_OUTPUT"
+
+  fix:
+    needs: audit
+    if: needs.audit.outputs.run-fix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: 修正前の脆弱性を記録する
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 .github/vuln-autofix/audit.py python pyproject.toml
+          mv vuln-report.md "$RUNNER_TEMP/out/before.md"
+      - name: Claude Code で修正する
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" # 依存のスクリプトやテストに認証情報を渡さない
+        run: |
+          npm install -g --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@stable
+          {
+            cat .github/vuln-autofix/prompt.md
+            printf '\n## 検出された脆弱性\n\n'
+            cat "$RUNNER_TEMP/out/before.md"
+          } | "$RUNNER_TEMP/claude/bin/claude" -p \
+            --model sonnet --max-turns 60 --permission-mode acceptEdits --strict-mcp-config \
+            --allowedTools 'Bash(uv *)' 'Bash(uvx *)' 'Bash(pip *)' 'Bash(ruff *)' 'Bash(pytest *)' 'Bash(git diff *)' 'Bash(git status *)' \
+            > "$RUNNER_TEMP/out/summary.md"
+          cat "$RUNNER_TEMP/out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: 変更を取り出す
+        id: diff
+        run: |
+          git add -A
+          if ! git diff --cached --quiet -- .github; then
+            echo "::error::.github 以下が変更されたため、中止します"
+            exit 1
+          fi
+          git diff --cached --binary > "$RUNNER_TEMP/out/fix.patch"
+          git diff --cached --stat
+          if [ -s "$RUNNER_TEMP/out/fix.patch" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+      - name: 決まったコマンドで検証する
+        id: verify
+        if: steps.diff.outputs.changed == 'true'
+        continue-on-error: true
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          pip install -e ".[dev]"
+          ruff check src tests scripts bench
+          pytest -q -m "not model"
+      - name: 結果をまとめる
+        env:
+          VERIFY: ${{ steps.verify.outcome }}
+        run: |
+          python3 .github/vuln-autofix/audit.py python pyproject.toml
+          mv vuln-report.md "$RUNNER_TEMP/out/after.md"
+          echo "$VERIFY" > "$RUNNER_TEMP/out/verify.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vuln-fix
+          path: ${{ runner.temp }}/out/
+          retention-days: 14
+
+  publish:
+    needs: [audit, fix]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vuln-fix
+          path: ${{ runner.temp }}/out
+      - name: PR または Issue を作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT: ${{ needs.audit.outputs.fingerprint }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          verify=$(cat "$out/verify.txt")
+          {
+            printf '## 検出された脆弱性\n\n'; cat "$out/before.md"
+            printf '\n## Claude Code による説明\n\n'; head -c 20000 "$out/summary.md"
+            if [ -s "$out/fix.patch" ]; then
+              printf '\n\n## 検証の結果\n\n%s([実行ログ](%s))\n' "$verify" "$RUN_URL"
+              printf '\n## 修正後に残っている脆弱性\n\n'; cat "$out/after.md"
+              printf '\nこの PR の CI は、「Approve workflows to run」を押すと動きます。差分を確認してからマージしてください。\n'
+            else
+              printf '\n\n自動では直せませんでした。人の判断が必要です([実行ログ](%s))。\n' "$RUN_URL"
+              printf 'この Issue が開いている間、同じ内容での再試行は行いません。\n'
+            fi
+            printf '\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'
+            printf '\n<!-- vuln-fingerprint: %s -->\n' "$FINGERPRINT"
+          } > "$RUNNER_TEMP/body.md"
+          today=$(TZ=Asia/Tokyo date +%Y%m%d)
+          if [ ! -s "$out/fix.patch" ]; then
+            gh issue create --title "脆弱性の自動修正ができませんでした ($today)" --body-file "$RUNNER_TEMP/body.md"
+            exit 0
+          fi
+          branch="autofix/vuln-$today-$GITHUB_RUN_ID"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git apply --index "$out/fix.patch"
+          git commit -m "fix: 依存関係の脆弱性を修正"
+          git push origin "$branch"
+          draft=(); if [ "$verify" != success ]; then draft=(--draft); fi
+          gh pr create --head "$branch" --title "fix: 依存関係の脆弱性を修正 ($today)" \
+            --body-file "$RUNNER_TEMP/body.md" "${draft[@]}"
