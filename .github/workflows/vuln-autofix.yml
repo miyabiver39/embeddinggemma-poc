@@ -96,21 +96,34 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           python3 .github/vuln-autofix/audit.py python pyproject.toml
           mv vuln-report.md "$RUNNER_TEMP/out/before.md"
+      - name: サンドボックスを用意する
+        # Ubuntu 24.04 以降は、AppArmor の許可がないと bubblewrap が起動しない
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq bubblewrap socat
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          mkdir -p ~/.cache ~/.local /opt/hostedtoolcache/Python
       - name: Claude Code で修正する
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" # 依存のスクリプトやテストに認証情報を渡さない
         run: |
           npm install -g --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@stable
           {
             cat .github/vuln-autofix/prompt.md
             printf '\n## 検出された脆弱性\n\n'
             cat "$RUNNER_TEMP/out/before.md"
-          } | "$RUNNER_TEMP/claude/bin/claude" -p \
+          } | env -u GITHUB_STEP_SUMMARY "$RUNNER_TEMP/claude/bin/claude" -p \
             --model sonnet --max-turns 60 --permission-mode acceptEdits --strict-mcp-config \
+            --settings .github/vuln-autofix/claude-settings.json \
             --allowedTools 'Bash(uv *)' 'Bash(uvx *)' 'Bash(pip *)' 'Bash(ruff *)' 'Bash(pytest *)' 'Bash(git diff *)' 'Bash(git status *)' \
             > "$RUNNER_TEMP/out/summary.md"
           cat "$RUNNER_TEMP/out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          # 環境の問題を「直せない脆弱性」として Issue にしない
+          if grep -q ENVIRONMENT_ERROR "$RUNNER_TEMP/out/summary.md"; then
+            echo "::error::実行環境の問題で、Claude Code がコマンドを実行できませんでした"
+            exit 1
+          fi
       - name: 変更を取り出す
         id: diff
         run: |
@@ -146,6 +159,7 @@ jobs:
 
   publish:
     needs: [audit, fix]
+    if: github.ref_name == github.event.repository.default_branch # ブランチでの試運転では作らない
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
